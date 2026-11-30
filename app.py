@@ -1109,14 +1109,16 @@ with tab_bvnk:
         df_bvnk["Date"] = df_bvnk["Report Datetime (GMT+3)"].dt.date
         df_summary_bvnk = df_bvnk.groupby(["Date", "Category"], as_index=False).agg(
             Revenue=("Amount", "sum"),
-            Transaction_Count=("Transaction ID", "count"),
+            # BVNK can represent one merchant payment with separate paymentIn and
+            # overPayment ledger rows. Count the merchant payment once.
+            Transaction_Count=("Merchant Reference", "nunique"),
         ).sort_values(["Date", "Category"])
         display_summary_table(df_summary_bvnk)
 
         st.subheader("BVNK Included Components")
         df_bvnk_components = df_bvnk.groupby("Transaction Context", as_index=False).agg(
             Revenue=("Amount", "sum"),
-            Transaction_Count=("Transaction ID", "count"),
+            Transaction_Count=("Merchant Reference", "nunique"),
         ).sort_values("Transaction Context")
         display_summary_table(df_bvnk_components)
 

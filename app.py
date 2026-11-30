@@ -15,7 +15,7 @@ def load_excel_file(file_content, parse_dates_cols):
     return pd.read_excel(io.BytesIO(file_content), parse_dates=parse_dates_cols)
 
 st.set_page_config(page_title="Payment Gateway Comparator", layout="wide")
-st.title("ZEN vs BridgerPay vs Coins Buy vs Confirmo vs Binance Pay vs PayProcc Comparator (GMT+3)")
+st.title("Payment Gateway Revenue Comparator (GMT+3)")
 
 # One global reporting period for every gateway and the combined summary.
 today_gmt3 = (datetime.utcnow() + timedelta(hours=3)).date()
@@ -45,8 +45,8 @@ st.caption(
     f"{global_end_date:%d %b %Y} (GMT+3)"
 )
 
-# Create seven tabs: ZEN, BridgerPay, Coins Buy, Confirmo, Binance Pay, PayProcc, and Summary
-tab_zen, tab_bp, tab_coins, tab_confirmo, tab_binance, tab_payprocc, tab_summary = st.tabs(["ZEN", "BridgerPay", "Coins Buy", "Confirmo", "Binance Pay", "PayProcc", "Summary"])
+# Create gateway tabs and a combined summary.
+tab_zen, tab_bp, tab_coins, tab_confirmo, tab_binance, tab_payprocc, tab_bvnk, tab_summary = st.tabs(["ZEN", "BridgerPay", "Coins Buy", "Confirmo", "Binance Pay", "PayProcc", "BVNK", "Summary"])
 
 # Futures classification shared by Order List plans and PSP descriptions
 def is_futures_plan(plan_type):
@@ -143,7 +143,7 @@ def get_order_list_for_gateway(df_order_all, gateway_name, id_col="Transaction I
     st.success(f"{gateway_name} Order-list rows selected from shared file: {len(df_ord)} clean entries")
     return df_ord
 
-# Shared Order-list upload for ZEN, BridgerPay, Coins Buy, and Confirmo
+# Shared Order-list upload for gateway-to-order matching, including BVNK.
 st.sidebar.header("Shared Order-list")
 st.sidebar.caption("Reporting timezone: GMT+3 | Backend Order-list source: GMT+2 → GMT+3")
 shared_order_file = st.sidebar.file_uploader(
@@ -163,7 +163,7 @@ if shared_order_file:
             use_container_width=True
         )
 else:
-    st.sidebar.info("Upload one combined Order-list file here. ZEN, BridgerPay, Coins Buy, and Confirmo tabs will use it automatically.")
+    st.sidebar.info("Upload one combined Order-list file here. Matching gateway tabs, including BVNK, will use it automatically.")
 
 # --- ZEN Tab ---
 with tab_zen:
@@ -1001,6 +1001,157 @@ with tab_payprocc:
     else:
         st.info("Please upload the PayProcc file to generate revenue report.")
 
+# --- BVNK Tab ---
+with tab_bvnk:
+    st.header("BVNK Revenue Report")
+    st.caption(
+        "BVNK source timezone: GMT+0 (UTC) → reporting timezone: GMT+3. "
+        "Fees are excluded; only paymentIn, overPayment, and underPayment are included."
+    )
+    bvnk_file = st.file_uploader(
+        "Upload BVNK Transaction Report",
+        key="bvnk_file",
+        type=["csv", "xlsx"],
+    )
+
+    if bvnk_file and df_order_all is not None:
+        if bvnk_file.name.lower().endswith(".csv"):
+            df_bvnk = pd.read_csv(bvnk_file)
+        else:
+            df_bvnk = pd.read_excel(bvnk_file)
+
+        required_bvnk_cols = [
+            "Date Created", "Transaction ID", "Merchant Reference",
+            "Transaction Context", "Amount", "Payment Status",
+        ]
+        missing_bvnk_cols = [col for col in required_bvnk_cols if col not in df_bvnk.columns]
+        if missing_bvnk_cols:
+            st.error(
+                "BVNK file must contain these columns: "
+                + ", ".join(missing_bvnk_cols)
+                + f". Found columns: {list(df_bvnk.columns)}"
+            )
+            st.stop()
+
+        # BVNK's Date Created field is UTC/GMT+0.
+        df_bvnk["Date Created"] = pd.to_datetime(df_bvnk["Date Created"], errors="coerce")
+        df_bvnk["Report Datetime (GMT+3)"] = df_bvnk["Date Created"] + pd.Timedelta(hours=3)
+        df_bvnk["Amount"] = pd.to_numeric(df_bvnk["Amount"], errors="coerce")
+
+        invalid_bvnk = df_bvnk["Report Datetime (GMT+3)"].isna() | df_bvnk["Amount"].isna()
+        if invalid_bvnk.any():
+            st.warning(f"Removed {invalid_bvnk.sum()} BVNK rows with invalid date or amount")
+            df_bvnk = df_bvnk[~invalid_bvnk].copy()
+
+        # Only completed incoming payment components are revenue. This deliberately
+        # excludes processing/payment fees and all other BVNK transaction contexts.
+        initial_bvnk_count = len(df_bvnk)
+        df_bvnk = df_bvnk[
+            df_bvnk["Payment Status"].astype(str).str.strip().str.upper().eq("COMPLETE")
+            & df_bvnk["Transaction Context"].isin(["paymentIn", "overPayment", "underPayment"])
+            & df_bvnk["Amount"].gt(0)
+        ].copy()
+        if "Description" in df_bvnk.columns:
+            fee_mask = df_bvnk["Description"].astype(str).str.contains("fee", case=False, na=False)
+            df_bvnk = df_bvnk[~fee_mask].copy()
+        st.info(
+            f"Filtered {initial_bvnk_count} → {len(df_bvnk)} completed BVNK revenue rows "
+            "(paymentIn, overPayment, underPayment; fees excluded)"
+        )
+
+        duplicate_bvnk = df_bvnk.duplicated(subset=["Transaction ID"], keep=False)
+        if duplicate_bvnk.any():
+            st.warning(f"Removed {duplicate_bvnk.sum()} duplicate BVNK Transaction ID rows")
+            df_bvnk = df_bvnk.drop_duplicates(subset=["Transaction ID"], keep="first")
+
+        df_bvnk = df_bvnk[
+            (df_bvnk["Report Datetime (GMT+3)"] >= global_start_report)
+            & (df_bvnk["Report Datetime (GMT+3)"] <= global_end_report)
+        ].copy()
+        st.info(f"Filtered to {len(df_bvnk)} BVNK rows in the global GMT+3 period")
+
+        st.subheader("Step 2: Match BVNK to Order-list")
+        # BVNK Merchant Reference is the BVP identifier stored in backend Tracking ID.
+        df_ord_bvnk = get_order_list_for_gateway(
+            df_order_all, "BVNK PayIn", id_col="Tracking ID"
+        )
+        order_lookup_cols = ["Tracking ID", "Plan Type", "Plan Name", "Grand Total"]
+        df_bvnk = df_bvnk.merge(
+            df_ord_bvnk[order_lookup_cols],
+            how="left",
+            left_on="Merchant Reference",
+            right_on="Tracking ID",
+        )
+
+        # paymentIn and overPayment inherit the product category from Order-list.
+        # An underPayment has no corresponding backend order, so it is classified as
+        # CFD using the same approach as unmatched PSP transactions in other tabs.
+        matched_context = df_bvnk["Transaction Context"].isin(["paymentIn", "overPayment"])
+        matched_order = df_bvnk["Tracking ID"].notna()
+        df_bvnk["Category Source"] = "Order-list match"
+        df_bvnk.loc[~matched_order & matched_context, "Category Source"] = "CFD (Unmatched BVNK)"
+        df_bvnk.loc[df_bvnk["Transaction Context"].eq("underPayment"), "Category Source"] = "CFD (Underpayment)"
+        df_bvnk["Category"] = "CFD"
+        futures_mask = matched_context & matched_order & df_bvnk["Plan Type"].apply(is_futures_plan)
+        df_bvnk.loc[futures_mask, "Category"] = "Futures"
+
+        payment_in_overpayment = df_bvnk["Transaction Context"].isin(["paymentIn", "overPayment"])
+        matched_count = int((payment_in_overpayment & matched_order).sum())
+        unmatched_count = int((payment_in_overpayment & ~matched_order).sum())
+        underpayment_count = int(df_bvnk["Transaction Context"].eq("underPayment").sum())
+        st.info(
+            f"Order-list matched paymentIn/overPayment rows: {matched_count} | "
+            f"Unmatched paymentIn/overPayment rows treated as CFD: {unmatched_count} | "
+            f"Underpayments treated as CFD: {underpayment_count}"
+        )
+
+        st.subheader("Step 3: Revenue Summary (GMT+3)")
+        df_bvnk["Date"] = df_bvnk["Report Datetime (GMT+3)"].dt.date
+        df_summary_bvnk = df_bvnk.groupby(["Date", "Category"], as_index=False).agg(
+            Revenue=("Amount", "sum"),
+            Transaction_Count=("Transaction ID", "count"),
+        ).sort_values(["Date", "Category"])
+        display_summary_table(df_summary_bvnk)
+
+        st.subheader("BVNK Included Components")
+        df_bvnk_components = df_bvnk.groupby("Transaction Context", as_index=False).agg(
+            Revenue=("Amount", "sum"),
+            Transaction_Count=("Transaction ID", "count"),
+        ).sort_values("Transaction Context")
+        display_summary_table(df_bvnk_components)
+
+        st.subheader("Step 4: Download Report")
+        df_bvnk_cfd = df_bvnk[df_bvnk["Category"].eq("CFD")].sort_values("Report Datetime (GMT+3)")
+        df_bvnk_futures = df_bvnk[df_bvnk["Category"].eq("Futures")].sort_values("Report Datetime (GMT+3)")
+        output_bvnk = io.BytesIO()
+        with pd.ExcelWriter(output_bvnk, engine="xlsxwriter") as writer:
+            df_bvnk_cfd.to_excel(writer, sheet_name="CFD", index=False)
+            df_bvnk_futures.to_excel(writer, sheet_name="Futures", index=False)
+            df_summary_bvnk.to_excel(writer, sheet_name="Revenue Summary", index=False)
+            df_bvnk_components.to_excel(writer, sheet_name="Included Components", index=False)
+            for sheet_name, df_out in [
+                ("CFD", df_bvnk_cfd),
+                ("Futures", df_bvnk_futures),
+                ("Revenue Summary", df_summary_bvnk),
+                ("Included Components", df_bvnk_components),
+            ]:
+                safe_set_column_widths(writer, sheet_name, df_out)
+
+        st.download_button(
+            label="Download BVNK Revenue Report",
+            data=output_bvnk.getvalue(),
+            file_name="bvnk_revenue_report_gmt3.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+        st.session_state["bvnk_summary"] = df_summary_bvnk.copy()
+        st.session_state["bvnk_summary"]["Gateway"] = "BVNK"
+    elif bvnk_file:
+        st.info("Please upload the shared combined Order-list file from the sidebar to classify BVNK paymentIn and overPayment rows.")
+    else:
+        st.info("Upload the BVNK transaction report and the shared combined Order-list file to generate the GMT+3 revenue report.")
+
+
 # --- Summary Tab ---
 with tab_summary:
     st.header("Combined Gateway Revenue Summary")
@@ -1037,6 +1188,10 @@ with tab_summary:
     if 'payprocc_summary' in st.session_state:
         summaries.append(st.session_state['payprocc_summary'])
         gateways_processed.append("PayProcc")
+
+    if 'bvnk_summary' in st.session_state:
+        summaries.append(st.session_state['bvnk_summary'])
+        gateways_processed.append("BVNK")
 
     
     if summaries:
@@ -1138,9 +1293,9 @@ with tab_summary:
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         )
     else:
-        st.info("Please process at least one gateway (ZEN, BridgerPay, Coins Buy, Confirmo, Binance Pay, or PayProcc) to see the combined summary.")
+        st.info("Please process at least one gateway (ZEN, BridgerPay, Coins Buy, Confirmo, Binance Pay, PayProcc, or BVNK) to see the combined summary.")
         st.write("**Instructions:**")
-        st.write("1. Go to any gateway tab (ZEN, BridgerPay, Coins Buy, Confirmo, Binance Pay, or PayProcc)")
+        st.write("1. Go to any gateway tab (ZEN, BridgerPay, Coins Buy, Confirmo, Binance Pay, PayProcc, or BVNK)")
         st.write("2. Upload the required files and generate the report")
         st.write("3. Return to this Summary tab to see the combined data")
 

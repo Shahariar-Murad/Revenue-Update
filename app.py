@@ -1038,6 +1038,19 @@ with tab_bvnk:
         df_bvnk["Report Datetime (GMT+3)"] = df_bvnk["Date Created"] + pd.Timedelta(hours=3)
         df_bvnk["Amount"] = pd.to_numeric(df_bvnk["Amount"], errors="coerce")
 
+        # Fees do not contribute to revenue, but the downloadable CFD/Futures
+        # details show the related completed processing fee for each payment.
+        # Keep the signed source amount so it reconciles to the BVNK ledger.
+        df_bvnk_processing_fees = (
+            df_bvnk[
+                df_bvnk["Payment Status"].astype(str).str.strip().str.upper().eq("COMPLETE")
+                & df_bvnk["Transaction Context"].eq("processingFee")
+            ]
+            .groupby("Merchant Reference", as_index=False)["Amount"]
+            .sum()
+            .rename(columns={"Amount": "Processing Fee"})
+        )
+
         invalid_bvnk = df_bvnk["Report Datetime (GMT+3)"].isna() | df_bvnk["Amount"].isna()
         if invalid_bvnk.any():
             st.warning(f"Removed {invalid_bvnk.sum()} BVNK rows with invalid date or amount")
@@ -1082,6 +1095,12 @@ with tab_bvnk:
             left_on="Merchant Reference",
             right_on="Tracking ID",
         )
+        df_bvnk = df_bvnk.merge(
+            df_bvnk_processing_fees,
+            how="left",
+            on="Merchant Reference",
+        )
+        df_bvnk["Processing Fee"] = df_bvnk["Processing Fee"].fillna(0)
 
         # paymentIn and overPayment inherit the product category from Order-list.
         # An underPayment has no corresponding backend order, so it is classified as
